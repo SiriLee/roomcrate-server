@@ -22,7 +22,6 @@ clap = { version = "4", features = ["derive", "env"] }
 fs2 = "0.4"
 futures-util = "0.3"
 getrandom = "0.2"
-http = "1"
 httpdate = "1"
 infer = "0.16"
 ipnet = { version = "2", features = ["serde"] }
@@ -47,13 +46,11 @@ tokio = { version = "1", features = [
 ] }
 tokio-util = { version = "0.7", features = ["io"] }
 toml = "0.8"
-tower = "0.5"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "json"] }
 url = "2"
 
 [dev-dependencies]
-http-body-util = "0.1"
 proptest = "1"
 reqwest = { version = "0.12", default-features = false, features = [
     "json",
@@ -61,7 +58,6 @@ reqwest = { version = "0.12", default-features = false, features = [
     "stream",
 ] }
 tempfile = "3"
-tower = { version = "0.5", features = ["util"] }
 
 [lints.rust]
 unsafe_code = "forbid"
