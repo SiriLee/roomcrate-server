@@ -9,7 +9,7 @@ use tracing::info;
 
 use crate::context::AppContext;
 use crate::error::ApiError;
-use crate::http_util::empty_response;
+use crate::http_util::{empty_response, is_api_path, is_api_v1_path};
 use crate::net::resolve_client_ip;
 
 const X_CONTENT_TYPE_OPTIONS: HeaderName = HeaderName::from_static("x-content-type-options");
@@ -43,8 +43,8 @@ pub async fn request_middleware(
         .get(header::ORIGIN)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    let is_api = path == "/api" || path.starts_with("/api/");
-    let is_cors = path == "/api/v1" || path.starts_with("/api/v1/");
+    let is_api = is_api_path(&path);
+    let is_cors = is_api_v1_path(&path);
     let request_guard = ctx.state.try_enter_request();
     let shutting_down = request_guard.is_none();
 

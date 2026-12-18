@@ -17,7 +17,7 @@ use tracing::warn;
 
 use crate::context::AppContext;
 use crate::error::ApiError;
-use crate::http_util::{empty_response, json_response};
+use crate::http_util::{empty_response, is_api_path, json_response};
 
 #[derive(Debug)]
 pub struct StaticSite {
@@ -69,9 +69,12 @@ pub async fn static_fallback(
     headers: HeaderMap,
 ) -> Response {
     let path = uri.path();
-    if path == "/api" || path.starts_with("/api/") {
+    if is_api_path(path) {
         return ApiError::not_found().into_response();
     }
+    let Some(site) = ctx.static_site.as_deref() else {
+        return empty_response(StatusCode::NOT_FOUND);
+    };
     if method != Method::GET && method != Method::HEAD {
         let mut response = empty_response(StatusCode::METHOD_NOT_ALLOWED);
         response
@@ -79,9 +82,6 @@ pub async fn static_fallback(
             .insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
         return response;
     }
-    let Some(site) = ctx.static_site.as_deref() else {
-        return empty_response(StatusCode::NOT_FOUND);
-    };
     let head = method == Method::HEAD;
 
     let decoded = match percent_decode_str(path).decode_utf8() {

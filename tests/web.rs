@@ -96,6 +96,18 @@ async fn static_site_spa_cache_and_path_safety() {
     let value: serde_json::Value = response.json().await.expect("json");
     assert_eq!(value["error"]["code"], "not_found");
 
+    // Percent-encoded API paths are still classified as API requests.
+    let response = server
+        .client
+        .get(server.url("/api%2fv1/does-not-exist"))
+        .send()
+        .await
+        .expect("encoded api fallback");
+    assert_eq!(response.status(), 404);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let value: serde_json::Value = response.json().await.expect("json");
+    assert_eq!(value["error"]["code"], "not_found");
+
     // Encoded parent segments are rejected.
     let response = server
         .client
@@ -139,6 +151,14 @@ async fn static_disabled_returns_404_for_non_api_paths() {
         .send()
         .await
         .expect("root");
+    assert_eq!(response.status(), 404);
+
+    let response = server
+        .client
+        .post(server.url("/"))
+        .send()
+        .await
+        .expect("root post");
     assert_eq!(response.status(), 404);
 }
 
