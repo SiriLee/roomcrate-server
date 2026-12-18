@@ -159,7 +159,7 @@ roomcrate admin --config <path> --json status
 - 文件只有 JPEG/PNG/GIF/WebP 按嗅探类型内联；其他文件以附件 + `application/octet-stream` 下载，并带 `X-Content-Type-Options: nosniff`。
 - API 与文件响应 `Cache-Control: no-store`；所有响应带 `Referrer-Policy: no-referrer`。
 - 默认不信任 `X-Forwarded-For`；只有来自配置的 `trusted_proxies` CIDR 的连接才会被采信。
-- 具体主机、部署路径、systemd 服务文件和运维凭据属于内部信息，不写入本仓库。
+- 具体主机、部署路径、服务/容器配置和运维凭据属于内部信息，不写入本仓库。
 
 ## 开发与测试
 
