@@ -70,6 +70,45 @@ curl http://127.0.0.1:8080/healthz
 - 除数值限额和限速外，配置修改需要重启；当前版本重启会清空所有房间。
 - `data_dir` 是专用目录：服务使用 `.roomcrate` 标记和单实例锁；目录非空且无标记时拒绝启动，启动时只清理 `rooms/` 与 `tmp/`。
 
+## Docker
+
+仓库提供多阶段构建的容器镜像，运行时只包含静态 musl 二进制与非 root 用户（UID/GID `10001`），配置通过只读挂载提供。
+
+```bash
+docker build -t roomcrate:local .
+docker run --rm roomcrate:local --version
+```
+
+发布镜像位于 Docker Hub：`slevdocker/roomcrate-server`；版本标签形如 `0.1.0`，生产环境建议固定版本标签，不要依赖 `latest`。
+
+运行要求：
+
+- 配置文件仍由宿主机提供并挂载到 `/etc/roomcrate/config.toml`；镜像默认通过 `ROOMCRATE_CONFIG` 指向该路径。
+- `/var/lib/roomcrate` 与 `/run/roomcrate` 需要可写容器卷；服务以 UID `10001` 运行。使用命名卷时属主由镜像目录初始化；使用宿主机目录时需确保其属主为 `10001:10001`、权限为 `0700`。
+- 建议使用 host 网络：配置中的监听地址可直接使用宿主机的 LAN/VPN 地址，UFW 规则继续生效，按客户端 IP 的限速也能看到真实来源地址。Bridge 网络需要把监听地址改为 `0.0.0.0`，并注意 Docker 发布端口会绕过 UFW。
+- 容器停止使用 `SIGTERM`，建议设置足够的停止宽限期（例如 Compose 中的 `stop_grace_period: 20s`），以便服务排空请求并清理数据目录。
+
+完整 Compose 示例见 [compose.yaml.example](compose.yaml.example)。容器内管理 CLI 示例：
+
+```bash
+docker exec roomcrate /usr/local/bin/roomcrate admin --json status
+```
+
+直接使用 `docker run` 的示例：
+
+```bash
+docker run -d --name roomcrate \
+  --network host \
+  --read-only --tmpfs /tmp \
+  --cap-drop ALL --security-opt no-new-privileges:true \
+  -v /etc/roomcrate/config.toml:/etc/roomcrate/config.toml:ro \
+  -v roomcrate-data:/var/lib/roomcrate \
+  -v roomcrate-run:/run/roomcrate \
+  roomcrate:local
+```
+
+`/healthz` 检查、数据清理与重启语义与原生二进制一致。镜像构建和发布由 `.github/workflows/ci.yml` 与 `.github/workflows/release.yml` 处理：PR/主分支只构建验证；只有上游仓库推送 `v*` 发布标签且 Release 构建成功后，才推送到 Docker Hub。
+
 ## 管理 CLI
 
 ```bash
@@ -140,9 +179,9 @@ cargo test --all-targets --locked
 
 CI 与发布：
 
-- `.github/workflows/ci.yml` 在 push/PR 上执行格式、Clippy、测试、release 构建和依赖安全审计。
-- `.github/workflows/release.yml` 在 `v*` 标签或手动触发时构建 `x86_64-unknown-linux-musl` 静态二进制、生成 SHA-256 并上传发布制品。
-- 服务器部署使用原生二进制；部署步骤、服务文件和密钥由内部运维流程维护，不放在公开仓库中。
+- `.github/workflows/ci.yml` 在 push/PR 上执行格式、Clippy、测试、release 构建、依赖安全审计和容器镜像构建检查。
+- `.github/workflows/release.yml` 在 `v*` 标签或手动触发时构建 `x86_64-unknown-linux-musl` 静态二进制、生成 SHA-256 并上传发布制品；仅在上游仓库的 `v*` 标签且 Release 构建成功后，才由 `image` job 构建 `linux/amd64` 镜像并推送到 Docker Hub（`slevdocker/roomcrate-server`）。镜像发布需要上游仓库 Secrets `DOCKERHUB_USERNAME` 与 `DOCKERHUB_TOKEN`，fork 不会发布镜像。
+- 部署可使用原生二进制或容器镜像；通用容器示例见 [compose.yaml.example](compose.yaml.example)，具体主机的运维文件与密钥由内部运维流程维护，不放在本仓库中。
 
 ## 文档
 
