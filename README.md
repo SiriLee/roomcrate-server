@@ -107,7 +107,7 @@ docker run -d --name roomcrate \
   roomcrate:local
 ```
 
-`/healthz` 检查、数据清理与重启语义与原生二进制一致。镜像构建和发布由 `.github/workflows/ci.yml` 与 `.github/workflows/docker.yml` 处理：PR/主分支只构建验证，`v*` 标签或手动触发时推送到 Docker Hub。
+`/healthz` 检查、数据清理与重启语义与原生二进制一致。镜像构建和发布由 `.github/workflows/ci.yml` 与 `.github/workflows/docker.yml` 处理：PR/主分支只构建验证；只有上游仓库推送 `v*` 发布标签时才推送到 Docker Hub。
 
 ## 管理 CLI
 
@@ -181,7 +181,7 @@ CI 与发布：
 
 - `.github/workflows/ci.yml` 在 push/PR 上执行格式、Clippy、测试、release 构建、依赖安全审计和容器镜像构建检查。
 - `.github/workflows/release.yml` 在 `v*` 标签或手动触发时构建 `x86_64-unknown-linux-musl` 静态二进制、生成 SHA-256 并上传发布制品。
-- `.github/workflows/docker.yml` 在 `v*` 标签或手动触发时构建 `linux/amd64` 镜像并推送到 Docker Hub（`slevdocker/roomcrate-server`）；需要仓库 Secrets `DOCKERHUB_USERNAME` 与 `DOCKERHUB_TOKEN`。
+- `.github/workflows/docker.yml` 仅在上游仓库推送 `v*` 标签时构建 `linux/amd64` 镜像并推送到 Docker Hub（`slevdocker/roomcrate-server`）；需要上游仓库 Secrets `DOCKERHUB_USERNAME` 与 `DOCKERHUB_TOKEN`，fork 不会发布镜像。
 - 部署可使用原生二进制或容器镜像；通用容器示例见 [compose.yaml.example](compose.yaml.example)，具体主机的运维文件与密钥由内部运维流程维护，不放在本仓库中。
 
 ## 文档
