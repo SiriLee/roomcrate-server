@@ -68,6 +68,7 @@ struct RoomRemoval {
     temp_paths: Vec<PathBuf>,
 }
 
+#[derive(Debug)]
 pub struct UploadPermit {
     pub upload_id: String,
     pub room_id: String,
@@ -1336,5 +1337,104 @@ mod tests {
             "content_too_large"
         );
         state.release_upload(&permit.upload_id);
+    }
+
+    #[tokio::test]
+    async fn concurrent_upload_permits_are_limited_and_released() {
+        let limits = Limits {
+            max_concurrent_uploads: 1,
+            max_concurrent_uploads_per_room: 1,
+            create_rooms_per_hour_per_ip: 10,
+            ..Limits::default()
+        };
+        let (state, _dir, _clock) = test_state(limits);
+        let created = state.create_room(ip()).await.expect("create");
+        let room_id = state
+            .authenticate_room(Some(&created.invite_code), ip())
+            .await
+            .expect("auth");
+        let first = state.start_upload(&room_id, ip()).await.expect("first");
+        let error = state
+            .start_upload(&room_id, ip())
+            .await
+            .expect_err("second must be busy");
+        assert_eq!(error.code(), "server_busy");
+        state
+            .reserve_upload_bytes(&first.upload_id, 3)
+            .await
+            .expect("reserve");
+        let status = state.status_snapshot();
+        assert_eq!(status.active_uploads, 1);
+        assert_eq!(status.storage_reserved_bytes, 3);
+        state.release_upload(&first.upload_id);
+        let status = state.status_snapshot();
+        assert_eq!(status.active_uploads, 0);
+        assert_eq!(status.storage_reserved_bytes, 0);
+        let second = state.start_upload(&room_id, ip()).await.expect("second");
+        state.release_upload(&second.upload_id);
+    }
+
+    #[tokio::test]
+    async fn close_room_cancels_uploads_and_releases_reservations() {
+        let (state, _dir, _clock) = test_state(Limits {
+            create_rooms_per_hour_per_ip: 10,
+            ..Limits::default()
+        });
+        let created = state.create_room(ip()).await.expect("create");
+        let room_id = state
+            .authenticate_room(Some(&created.invite_code), ip())
+            .await
+            .expect("auth");
+        let permit = state.start_upload(&room_id, ip()).await.expect("upload");
+        let cancel = permit.cancel.clone();
+        state
+            .reserve_upload_bytes(&permit.upload_id, 3)
+            .await
+            .expect("reserve");
+        state.close_room(&room_id).await.expect("close");
+        assert!(cancel.is_cancelled());
+        let status = state.status_snapshot();
+        assert_eq!(status.room_count, 0);
+        assert_eq!(status.active_uploads, 0);
+        assert_eq!(status.storage_reserved_bytes, 0);
+        assert_eq!(status.storage_committed_bytes, 0);
+    }
+
+    #[tokio::test]
+    async fn live_limit_changes_affect_new_writes_only() {
+        let (state, _dir, _clock) = test_state(Limits {
+            create_rooms_per_hour_per_ip: 10,
+            ..Limits::default()
+        });
+        let created = state.create_room(ip()).await.expect("create");
+        let room_id = state
+            .authenticate_room(Some(&created.invite_code), ip())
+            .await
+            .expect("auth");
+        state
+            .create_text(&room_id, "hello".to_owned(), None, ip())
+            .await
+            .expect("text");
+        state
+            .set_limit("max_room_storage_bytes", 1)
+            .expect("set limit");
+        assert_eq!(
+            state
+                .create_text(&room_id, "x".to_owned(), None, ip())
+                .await
+                .unwrap_err()
+                .code(),
+            "storage_exceeded"
+        );
+        let snapshot = state.snapshot(&room_id).await.expect("snapshot");
+        assert_eq!(snapshot.entries.len(), 1);
+        assert_eq!(state.status_snapshot().limits.max_room_storage_bytes, 1);
+        state
+            .set_limit("max_room_storage_bytes", 1024)
+            .expect("raise limit");
+        state
+            .create_text(&room_id, "x".to_owned(), None, ip())
+            .await
+            .expect("new write allowed");
     }
 }

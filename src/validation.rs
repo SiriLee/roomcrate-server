@@ -110,6 +110,7 @@ pub fn content_disposition(name: &str, inline: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     #[test]
     fn text_validation_preserves_semantics() {
@@ -185,5 +186,30 @@ mod tests {
         assert!(!value.contains('\r'));
         assert!(!value.contains('\n'));
         assert!(content_disposition("a.png", true).starts_with("inline;"));
+    }
+
+    proptest! {
+        #[test]
+        fn sanitized_filenames_are_always_safe(raw in any::<String>(), max in 1_u64..1000) {
+            if let Ok(name) = sanitize_filename(&raw, max) {
+                prop_assert!(!name.is_empty());
+                prop_assert!(!name.contains('/'));
+                prop_assert!(!name.contains('\\'));
+                prop_assert!(!name.chars().any(|character| character.is_ascii_control()));
+                prop_assert!(name.chars().count() as u64 <= max);
+            }
+        }
+
+        #[test]
+        fn normalized_labels_never_contain_control_characters(
+            input in any::<Option<String>>(),
+            max in 1_u64..100,
+        ) {
+            if let Ok(Some(label)) = normalize_label(input.as_deref(), max) {
+                prop_assert!(!label.chars().any(char::is_control));
+                prop_assert!(label.chars().count() as u64 <= max);
+                prop_assert_eq!(label.trim(), label.as_str());
+            }
+        }
     }
 }

@@ -4,16 +4,13 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::Router;
-use axum::middleware;
-use axum::routing::get;
 use clap::Parser;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info};
 
 use roomcrate::admin::{self, AdminServer};
-use roomcrate::api;
+use roomcrate::app::build_app;
 use roomcrate::cli::{Cli, Command};
 use roomcrate::clock::{Clock, SystemClock};
 use roomcrate::config::Config;
@@ -21,7 +18,7 @@ use roomcrate::context::AppContext;
 use roomcrate::logging;
 use roomcrate::state::AppState;
 use roomcrate::store::DataStore;
-use roomcrate::web::{self, StaticSite};
+use roomcrate::web::StaticSite;
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -59,15 +56,7 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
         state: state.clone(),
         static_site,
     };
-    let app = Router::<AppContext>::new()
-        .route("/healthz", get(web::healthz))
-        .nest("/api", api::router())
-        .fallback(web::static_fallback)
-        .layer(middleware::from_fn_with_state(
-            ctx.clone(),
-            api::middleware::request_middleware,
-        ))
-        .with_state(ctx);
+    let app = build_app(ctx);
     let listener = TcpListener::bind(config.listen).await?;
     let shutdown = CancellationToken::new();
     let admin_server = match AdminServer::bind(&state).await {
