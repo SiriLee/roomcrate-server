@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::RwLock;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use time::Duration as TimeDuration;
 use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;
@@ -102,6 +102,14 @@ impl UploadGuard {
         &self.upload_id
     }
 
+    pub fn temp_path(&self) -> Option<&std::path::Path> {
+        self.temp_path.as_deref()
+    }
+
+    pub fn final_path(&self) -> Option<&std::path::Path> {
+        self.final_path.as_deref()
+    }
+
     pub fn cancel_token(&self) -> CancellationToken {
         self.cancel.clone()
     }
@@ -168,7 +176,7 @@ async fn remove_file_quietly(path: &PathBuf) {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CoreStatus {
     pub uptime_seconds: u64,
     pub room_count: usize,
@@ -179,7 +187,7 @@ pub struct CoreStatus {
     pub limits: Limits,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoomSummary {
     pub room_id: String,
     pub created_at: String,
@@ -188,7 +196,7 @@ pub struct RoomSummary {
     pub used_bytes: u64,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CleanupSummary {
     pub removed_rooms: u64,
     pub removed_files: u64,
@@ -642,6 +650,7 @@ impl AppState {
         name: String,
         mime: String,
         previewable: bool,
+        sender_label: Option<String>,
     ) -> Result<Entry, ApiError> {
         let now_wall = self.clock.now_wall();
         let now_mono = self.clock.now_mono();
@@ -688,7 +697,7 @@ impl AppState {
                     id: entry_id.clone(),
                     seq,
                     created_at: now_wall,
-                    sender_label: None,
+                    sender_label,
                     source_ip: upload.source_ip,
                     content: EntryContent::File(FileMeta {
                         name,
@@ -890,6 +899,10 @@ impl AppState {
             .set_limit(key, value)
             .map_err(|error| error.to_string())?;
         Ok(value)
+    }
+
+    pub fn limits(&self) -> Limits {
+        self.core.read().limits.clone()
     }
 
     pub fn status_snapshot(&self) -> CoreStatus {
@@ -1217,6 +1230,7 @@ mod tests {
                 "a.txt".to_owned(),
                 "text/plain".to_owned(),
                 false,
+                None,
             )
             .await
             .expect("commit");
@@ -1262,6 +1276,7 @@ mod tests {
                 "a.txt".to_owned(),
                 "text/plain".to_owned(),
                 false,
+                None,
             )
             .await
             .expect("commit");

@@ -1,0 +1,254 @@
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use axum::body::Body;
+use axum::extract::{OriginalUri, State};
+use axum::http::{
+    HeaderMap, HeaderValue, Method, StatusCode,
+    header::{self},
+};
+use axum::response::{IntoResponse, Response};
+use percent_encoding::percent_decode_str;
+use tokio_util::io::ReaderStream;
+use tracing::warn;
+
+use crate::context::AppContext;
+use crate::error::ApiError;
+use crate::http_util::{empty_response, json_response};
+
+#[derive(Debug)]
+pub struct StaticSite {
+    root: PathBuf,
+    index: PathBuf,
+}
+
+impl StaticSite {
+    pub fn new(dir: &Path) -> io::Result<Self> {
+        let root = fs::canonicalize(dir)?;
+        if !root.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "static path is not a directory",
+            ));
+        }
+        let index = root.join("index.html");
+        if !index.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "static directory must contain index.html",
+            ));
+        }
+        Ok(Self { root, index })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+}
+
+pub async fn healthz() -> Response {
+    let mut response = json_response(StatusCode::OK, &serde_json::json!({ "status": "ok" }));
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+pub async fn static_fallback(
+    State(ctx): State<AppContext>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+) -> Response {
+    let path = uri.path();
+    if path == "/api" || path.starts_with("/api/") {
+        return ApiError::not_found().into_response();
+    }
+    if method != Method::GET && method != Method::HEAD {
+        let mut response = empty_response(StatusCode::METHOD_NOT_ALLOWED);
+        response
+            .headers_mut()
+            .insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
+        return response;
+    }
+    let Some(site) = ctx.static_site.as_deref() else {
+        return empty_response(StatusCode::NOT_FOUND);
+    };
+    let head = method == Method::HEAD;
+
+    let decoded = match percent_decode_str(path).decode_utf8() {
+        Ok(value) => value,
+        Err(_) => return empty_response(StatusCode::NOT_FOUND),
+    };
+    if decoded.contains('\0') || decoded.contains('\\') {
+        return empty_response(StatusCode::NOT_FOUND);
+    }
+    let segments: Vec<&str> = decoded
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    if segments
+        .iter()
+        .any(|segment| *segment == "." || *segment == "..")
+    {
+        return empty_response(StatusCode::NOT_FOUND);
+    }
+
+    let mut candidate = site.root.clone();
+    for segment in &segments {
+        candidate.push(segment);
+    }
+    if segments.is_empty() {
+        return serve_static_file(site, &site.index, head, &headers).await;
+    }
+
+    match tokio::fs::metadata(&candidate).await {
+        Ok(metadata) if metadata.is_file() => {
+            let canonical = match tokio::fs::canonicalize(&candidate).await {
+                Ok(path) => path,
+                Err(_) => return empty_response(StatusCode::NOT_FOUND),
+            };
+            if !canonical.starts_with(&site.root) {
+                return empty_response(StatusCode::NOT_FOUND);
+            }
+            serve_static_file(site, &canonical, head, &headers).await
+        }
+        Ok(_) => spa_or_not_found(site, &segments, head, &headers).await,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            spa_or_not_found(site, &segments, head, &headers).await
+        }
+        Err(error) => {
+            warn!(path = %candidate.display(), %error, "failed to stat static file");
+            empty_response(StatusCode::INTERNAL_SERVER_ERROR)
+        }
+    }
+}
+
+async fn spa_or_not_found(
+    site: &StaticSite,
+    segments: &[&str],
+    head: bool,
+    headers: &HeaderMap,
+) -> Response {
+    let last = segments.last().copied().unwrap_or_default();
+    if Path::new(last).extension().is_some() {
+        return empty_response(StatusCode::NOT_FOUND);
+    }
+    serve_static_file(site, &site.index, head, headers).await
+}
+
+async fn serve_static_file(
+    site: &StaticSite,
+    path: &Path,
+    head: bool,
+    headers: &HeaderMap,
+) -> Response {
+    let metadata = match tokio::fs::metadata(path).await {
+        Ok(metadata) if metadata.is_file() => metadata,
+        Ok(_) => return empty_response(StatusCode::NOT_FOUND),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return empty_response(StatusCode::NOT_FOUND);
+        }
+        Err(error) => {
+            warn!(path = %path.display(), %error, "failed to stat static file");
+            return empty_response(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+    };
+    let canonical = match tokio::fs::canonicalize(path).await {
+        Ok(path) => path,
+        Err(error) => {
+            warn!(path = %path.display(), %error, "failed to canonicalize static file");
+            return empty_response(StatusCode::NOT_FOUND);
+        }
+    };
+    if !canonical.starts_with(site.root()) {
+        return empty_response(StatusCode::NOT_FOUND);
+    }
+
+    let modified = metadata.modified().ok();
+    let modified_nanos = modified
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let etag = format!("\"{:x}-{:x}\"", metadata.len(), modified_nanos);
+    let last_modified = modified.map(httpdate::fmt_http_date);
+
+    if let Some(value) = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+    {
+        let matched = value.split(',').any(|tag| {
+            let tag = tag.trim();
+            tag == "*" || tag == etag || tag.strip_prefix("W/") == Some(etag.as_str())
+        });
+        if matched {
+            return not_modified_response(&etag, last_modified.as_deref());
+        }
+    } else if let Some(value) = headers
+        .get(header::IF_MODIFIED_SINCE)
+        .and_then(|value| value.to_str().ok())
+        && let (Some(modified), Ok(since)) = (modified, httpdate::parse_http_date(value))
+        && unix_seconds(modified) <= unix_seconds(since)
+    {
+        return not_modified_response(&etag, last_modified.as_deref());
+    }
+
+    let mut response = if head {
+        empty_response(StatusCode::OK)
+    } else {
+        let file = match tokio::fs::File::open(&canonical).await {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return empty_response(StatusCode::NOT_FOUND);
+            }
+            Err(error) => {
+                warn!(path = %canonical.display(), %error, "failed to open static file");
+                return empty_response(StatusCode::INTERNAL_SERVER_ERROR);
+            }
+        };
+        Response::new(Body::from_stream(ReaderStream::new(file)))
+    };
+    let content_type = mime_guess::from_path(&canonical)
+        .first_or_octet_stream()
+        .to_string();
+    let headers = response.headers_mut();
+    if let Ok(value) = HeaderValue::from_str(&content_type) {
+        headers.insert(header::CONTENT_TYPE, value);
+    }
+    if let Ok(value) = HeaderValue::from_str(&metadata.len().to_string()) {
+        headers.insert(header::CONTENT_LENGTH, value);
+    }
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    if let Ok(value) = HeaderValue::from_str(&etag) {
+        headers.insert(header::ETAG, value);
+    }
+    if let Some(last_modified) = last_modified
+        && let Ok(value) = HeaderValue::from_str(&last_modified)
+    {
+        headers.insert(header::LAST_MODIFIED, value);
+    }
+    response
+}
+
+fn not_modified_response(etag: &str, last_modified: Option<&str>) -> Response {
+    let mut response = empty_response(StatusCode::NOT_MODIFIED);
+    let headers = response.headers_mut();
+    if let Ok(value) = HeaderValue::from_str(etag) {
+        headers.insert(header::ETAG, value);
+    }
+    if let Some(last_modified) = last_modified
+        && let Ok(value) = HeaderValue::from_str(last_modified)
+    {
+        headers.insert(header::LAST_MODIFIED, value);
+    }
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    response
+}
+
+fn unix_seconds(time: std::time::SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
