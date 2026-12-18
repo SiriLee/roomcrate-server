@@ -3,6 +3,7 @@ name = "roomcrate"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"
+license = "MIT"
 description = "Temporary invite-code rooms for LAN text and file sharing"
 repository = "https://github.com/SiriLee/roomcrate-server"
 

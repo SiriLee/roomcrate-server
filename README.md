@@ -111,6 +111,8 @@ docker run -d --name roomcrate \
 
 ## 管理 CLI
 
+管理命令通过本机 Unix socket 执行；完整用法、权限说明和容器内示例见 [管理 CLI 文档](docs/admin-cli.md)。
+
 ```bash
 roomcrate admin --config <path> status
 roomcrate admin --config <path> rooms
@@ -159,7 +161,7 @@ roomcrate admin --config <path> --json status
 - 文件只有 JPEG/PNG/GIF/WebP 按嗅探类型内联；其他文件以附件 + `application/octet-stream` 下载，并带 `X-Content-Type-Options: nosniff`。
 - API 与文件响应 `Cache-Control: no-store`；所有响应带 `Referrer-Policy: no-referrer`。
 - 默认不信任 `X-Forwarded-For`；只有来自配置的 `trusted_proxies` CIDR 的连接才会被采信。
-- 具体主机、部署路径、systemd 服务文件和运维凭据属于内部信息，不写入本仓库。
+- 具体主机、部署路径、服务/容器配置和运维凭据属于内部信息，不写入本仓库。
 
 ## 开发与测试
 
@@ -187,8 +189,13 @@ CI 与发布：
 
 - [后端设计](docs/backend-design.md)
 - [API 契约](docs/api-contract.md)（v1.0 定稿）
+- [管理 CLI](docs/admin-cli.md)
 - 浏览器端项目：[roomcrate-web](https://github.com/narrandi/roomcrate-web)
 
 ## 项目状态
 
 核心服务、测试和 CI 已实现；当前为 `0.1.0`。重启清空房间、无长期存储和无 HTTPS 是设计边界而非缺陷。
+
+## 许可证
+
+本项目采用 [MIT 许可证](LICENSE)。
