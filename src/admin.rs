@@ -17,6 +17,7 @@ use crate::config::Config;
 use crate::state::{AppState, CleanupSummary, CoreStatus, RoomSummary};
 
 const ADMIN_TIMEOUT: Duration = Duration::from_secs(5);
+const CLEANUP_CLIENT_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_ADMIN_REQUEST_BYTES: usize = 16 * 1024;
 const MAX_ADMIN_RESPONSE_BYTES: usize = 1024 * 1024;
 
@@ -252,6 +253,9 @@ async fn execute_admin_request(
     request: AdminRequest,
     uid: u32,
 ) -> AdminResponse {
+    let Some(_request_guard) = state.try_enter_request() else {
+        return AdminResponse::failure("server_busy", "服务器正在关闭");
+    };
     info!(uid, command = request_name(&request), "admin command");
     match request {
         AdminRequest::Status => {
@@ -389,7 +393,12 @@ async fn send_request(
     let (reader, mut writer) = stream.into_split();
     let mut payload = serde_json::to_vec(request)?;
     payload.push(b'\n');
-    let response_line = tokio::time::timeout(ADMIN_TIMEOUT, async move {
+    let timeout = if matches!(request, AdminRequest::Cleanup) {
+        CLEANUP_CLIENT_TIMEOUT
+    } else {
+        ADMIN_TIMEOUT
+    };
+    let response_line = tokio::time::timeout(timeout, async move {
         writer.write_all(&payload).await?;
         writer.flush().await?;
         let mut reader = BufReader::new(reader);

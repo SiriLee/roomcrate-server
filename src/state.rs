@@ -1,8 +1,9 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use parking_lot::RwLock;
@@ -27,6 +28,17 @@ use crate::rate_limit::{RateLimiter, retry_after_seconds};
 use crate::store::{DataStore, is_storage_full};
 
 const CONCURRENCY_RETRY_AFTER_SECS: u64 = 1;
+const SHUTDOWN_BIT: usize = 1 << (usize::BITS - 1);
+
+pub struct ActiveRequestGuard {
+    state: Arc<AppState>,
+}
+
+impl Drop for ActiveRequestGuard {
+    fn drop(&mut self) {
+        self.state.active_or_shutdown.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 struct Core {
     rooms: HashMap<String, Room>,
@@ -212,6 +224,8 @@ pub struct AppState {
     rate_limiter: RateLimiter,
     core: RwLock<Core>,
     started_mono: Instant,
+    active_or_shutdown: AtomicUsize,
+    shutdown: CancellationToken,
 }
 
 impl AppState {
@@ -233,23 +247,79 @@ impl AppState {
                 total_reserved_bytes: 0,
             }),
             started_mono,
+            active_or_shutdown: AtomicUsize::new(0),
+            shutdown: CancellationToken::new(),
         })
+    }
+
+    /// Stop accepting new work and cancel all in-flight uploads.
+    pub fn begin_shutdown(&self) {
+        self.active_or_shutdown
+            .fetch_or(SHUTDOWN_BIT, Ordering::SeqCst);
+        self.shutdown.cancel();
+    }
+
+    /// Track an HTTP or admin request. Returns `None` once shutdown has begun.
+    pub fn try_enter_request(self: &Arc<Self>) -> Option<ActiveRequestGuard> {
+        let mut current = self.active_or_shutdown.load(Ordering::SeqCst);
+        loop {
+            if current & SHUTDOWN_BIT != 0 {
+                return None;
+            }
+            let next = current.checked_add(1)?;
+            if next & SHUTDOWN_BIT != 0 {
+                return None;
+            }
+            match self.active_or_shutdown.compare_exchange_weak(
+                current,
+                next,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => {
+                    return Some(ActiveRequestGuard {
+                        state: Arc::clone(self),
+                    });
+                }
+                Err(actual) => current = actual,
+            }
+        }
+    }
+
+    pub fn active_requests(&self) -> usize {
+        self.active_or_shutdown.load(Ordering::SeqCst) & (SHUTDOWN_BIT - 1)
+    }
+
+    /// Wait for tracked handlers to finish, or until the grace period expires.
+    pub async fn wait_for_requests_to_drain(&self, timeout: Duration) {
+        let deadline = std::time::Instant::now() + timeout;
+        while self.active_requests() > 0 && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     pub async fn create_room(&self, ip: IpAddr) -> Result<CreateResponse, ApiError> {
         let now_mono = self.clock.now_mono();
         let now_wall = self.clock.now_wall();
         let limits = { self.core.read().limits.clone() };
-        if let Err(wait) =
-            self.rate_limiter
+        let create_token =
+            match self
+                .rate_limiter
                 .check_create(ip, limits.create_rooms_per_hour_per_ip, now_mono)
-        {
-            return Err(ApiError::rate_limited(retry_after_seconds(wait)));
-        }
+            {
+                Ok(token) => token,
+                Err(wait) => return Err(ApiError::rate_limited(retry_after_seconds(wait))),
+            };
         // Reclaim expired rooms before enforcing the active-room cap.
         self.sweep_expired().await;
 
-        let room_id = generate_room_id().map_err(internal_random_error)?;
+        let room_id = match generate_room_id() {
+            Ok(room_id) => room_id,
+            Err(error) => {
+                self.rate_limiter.refund_create(ip, create_token);
+                return Err(internal_random_error(error));
+            }
+        };
 
         let expires_at = now_wall + TimeDuration::seconds(ROOM_TTL_SECS as i64);
         let expires_mono = now_mono + Duration::from_secs(ROOM_TTL_SECS);
@@ -305,7 +375,7 @@ impl AppState {
                 reserved_bytes: 0,
                 pending_entries: 0,
                 active_uploads: 0,
-                cancel: CancellationToken::new(),
+                cancel: self.shutdown.child_token(),
             };
             core.invite_index
                 .insert(invite_digest_value, room_id.clone());
@@ -328,7 +398,10 @@ impl AppState {
                     expires_at,
                 ))
             }
-            Err(error) => Err(error),
+            Err(error) => {
+                self.rate_limiter.refund_create(ip, create_token);
+                Err(error)
+            }
         }
     }
 
@@ -971,72 +1044,75 @@ impl AppState {
     }
 
     fn cleanup_orphans_blocking(&self) -> CleanupSummary {
-        let core = self.core.write();
-        let mut expected_files = HashSet::new();
-        for room in core.rooms.values() {
-            for entry in room.entries.values() {
-                if matches!(entry.content, EntryContent::File(_)) {
-                    expected_files.insert(self.store.final_path(&room.id, &entry.id));
-                }
-            }
-        }
-        for upload in core.uploads.values() {
-            expected_files.insert(self.store.final_path(&upload.room_id, &upload.entry_id));
-        }
-        let expected_temps: HashSet<PathBuf> = core
-            .uploads
-            .values()
-            .map(|upload| upload.temp_path.clone())
-            .collect();
-
         let mut summary = CleanupSummary::default();
         match std::fs::read_dir(self.store.rooms_dir()) {
             Ok(entries) => {
                 for entry in entries.flatten() {
                     let path = entry.path();
                     let name = entry.file_name();
-                    let name = name.to_string_lossy();
-                    if core.rooms.contains_key(name.as_ref()) {
-                        match std::fs::read_dir(&path) {
+                    let Some(room_id) = name.to_str() else {
+                        remove_candidate(&path, &mut summary.removed_rooms, &mut summary.errors);
+                        continue;
+                    };
+                    let active = { self.core.read().rooms.contains_key(room_id) };
+                    if !active {
+                        remove_candidate(&path, &mut summary.removed_rooms, &mut summary.errors);
+                        continue;
+                    }
+                    // Revalidate before each unlink. The state lock is only held
+                    // briefly; room IDs and entry IDs are random and never
+                    // reused, so a candidate that is still unreferenced after
+                    // revalidation cannot become referenced later.
+                    match std::fs::symlink_metadata(&path) {
+                        Ok(metadata) if metadata.is_dir() => match std::fs::read_dir(&path) {
                             Ok(files) => {
                                 for file in files.flatten() {
-                                    let file_path = file.path();
-                                    if expected_files.contains(&file_path) {
+                                    let file_name = file.file_name();
+                                    let Some(file_name) = file_name.to_str() else {
+                                        remove_candidate(
+                                            &file.path(),
+                                            &mut summary.removed_files,
+                                            &mut summary.errors,
+                                        );
                                         continue;
-                                    }
-                                    let is_dir =
-                                        file.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
-                                    let result = if is_dir {
-                                        std::fs::remove_dir_all(&file_path)
-                                    } else {
-                                        std::fs::remove_file(&file_path)
                                     };
-                                    match result {
-                                        Ok(()) => summary.removed_files += 1,
-                                        Err(error) => {
-                                            summary.errors += 1;
-                                            warn!(path = %file_path.display(), %error, "failed to remove orphan file");
-                                        }
+                                    let expected = {
+                                        let core = self.core.read();
+                                        let by_entry =
+                                            core.rooms.get(room_id).is_some_and(|room| {
+                                                room.entries.values().any(|entry| {
+                                                    matches!(entry.content, EntryContent::File(_))
+                                                        && entry.id == file_name
+                                                })
+                                            });
+                                        let by_upload = core.uploads.values().any(|upload| {
+                                            upload.room_id == room_id
+                                                && upload.entry_id == file_name
+                                        });
+                                        by_entry || by_upload
+                                    };
+                                    if !expected {
+                                        remove_candidate(
+                                            &file.path(),
+                                            &mut summary.removed_files,
+                                            &mut summary.errors,
+                                        );
                                     }
                                 }
                             }
+                            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                             Err(error) => {
                                 summary.errors += 1;
                                 warn!(path = %path.display(), %error, "failed to scan room directory");
                             }
+                        },
+                        Ok(_) => {
+                            remove_candidate(&path, &mut summary.removed_rooms, &mut summary.errors)
                         }
-                    } else {
-                        let result = if path.is_dir() {
-                            std::fs::remove_dir_all(&path)
-                        } else {
-                            std::fs::remove_file(&path)
-                        };
-                        match result {
-                            Ok(()) => summary.removed_rooms += 1,
-                            Err(error) => {
-                                summary.errors += 1;
-                                warn!(path = %path.display(), %error, "failed to remove orphan room directory");
-                            }
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                        Err(error) => {
+                            summary.errors += 1;
+                            warn!(path = %path.display(), %error, "failed to stat room directory");
                         }
                     }
                 }
@@ -1052,22 +1128,17 @@ impl AppState {
             Ok(entries) => {
                 for entry in entries.flatten() {
                     let path = entry.path();
-                    if expected_temps.contains(&path) {
+                    let active = {
+                        self.core
+                            .read()
+                            .uploads
+                            .values()
+                            .any(|upload| upload.temp_path == path)
+                    };
+                    if active {
                         continue;
                     }
-                    let is_dir = entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
-                    let result = if is_dir {
-                        std::fs::remove_dir_all(&path)
-                    } else {
-                        std::fs::remove_file(&path)
-                    };
-                    match result {
-                        Ok(()) => summary.removed_temp_files += 1,
-                        Err(error) => {
-                            summary.errors += 1;
-                            warn!(path = %path.display(), %error, "failed to remove orphan temp file");
-                        }
-                    }
+                    remove_candidate(&path, &mut summary.removed_temp_files, &mut summary.errors);
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -1116,6 +1187,25 @@ fn remove_room_locked(core: &mut Core, room_id: &str) -> Option<RoomRemoval> {
         room_id: room_id.to_owned(),
         temp_paths,
     })
+}
+
+fn remove_candidate(path: &Path, removed: &mut u64, errors: &mut u64) {
+    let is_dir = std::fs::symlink_metadata(path)
+        .map(|metadata| metadata.is_dir())
+        .unwrap_or(false);
+    let result = if is_dir {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    };
+    match result {
+        Ok(()) => *removed += 1,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => {
+            *errors += 1;
+            warn!(path = %path.display(), %error, "failed to remove orphan path");
+        }
+    }
 }
 
 fn internal_random_error(error: getrandom::Error) -> ApiError {
@@ -1441,5 +1531,65 @@ mod tests {
             .create_text(&room_id, "x".to_owned(), None, ip())
             .await
             .expect("new write allowed");
+    }
+
+    #[tokio::test]
+    async fn failed_creation_does_not_consume_rate_limit() {
+        let (state, _dir, _clock) = test_state(Limits {
+            max_rooms: 1,
+            create_rooms_per_hour_per_ip: 2,
+            ..Limits::default()
+        });
+        let first = state.create_room(ip()).await.expect("first room");
+        let first_id = state
+            .authenticate_room(Some(&first.invite_code), ip())
+            .await
+            .expect("auth");
+        let error = state.create_room(ip()).await.expect_err("room cap");
+        assert_eq!(error.code(), "server_busy");
+        state.close_room(&first_id).await.expect("close");
+
+        let second = state.create_room(ip()).await.expect("refunded attempt");
+        let second_id = state
+            .authenticate_room(Some(&second.invite_code), ip())
+            .await
+            .expect("auth");
+        state.close_room(&second_id).await.expect("close");
+
+        let error = state.create_room(ip()).await.expect_err("rate limited");
+        assert_eq!(error.code(), "rate_limited");
+    }
+
+    #[tokio::test]
+    async fn shutdown_rejects_new_requests_and_cancels_uploads() {
+        let (state, _dir, _clock) = test_state(Limits {
+            create_rooms_per_hour_per_ip: 10,
+            ..Limits::default()
+        });
+        let created = state.create_room(ip()).await.expect("create");
+        let room_id = state
+            .authenticate_room(Some(&created.invite_code), ip())
+            .await
+            .expect("auth");
+        let permit = state.start_upload(&room_id, ip()).await.expect("upload");
+        let guard = state.try_enter_request().expect("request guard");
+        state.begin_shutdown();
+        assert!(permit.cancel.is_cancelled());
+        assert!(state.try_enter_request().is_none());
+
+        let waiter_state = Arc::clone(&state);
+        let waiter = tokio::spawn(async move {
+            waiter_state
+                .wait_for_requests_to_drain(Duration::from_secs(2))
+                .await;
+        });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(!waiter.is_finished());
+        drop(guard);
+        tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("drain timeout")
+            .expect("join");
+        state.release_upload(&permit.upload_id);
     }
 }

@@ -33,11 +33,16 @@ impl StaticSite {
                 "static path is not a directory",
             ));
         }
-        let index = root.join("index.html");
-        if !index.is_file() {
+        let index = fs::canonicalize(root.join("index.html")).map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("static directory must contain index.html: {error}"),
+            )
+        })?;
+        if !index.is_file() || !index.starts_with(&root) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "static directory must contain index.html",
+                "static index.html must be a file inside the static directory",
             ));
         }
         Ok(Self { root, index })
@@ -251,4 +256,20 @@ fn unix_seconds(time: std::time::SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn static_site_rejects_index_symlink_escape() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let web = dir.path().join("web");
+        fs::create_dir(&web).expect("web dir");
+        let outside = dir.path().join("outside.html");
+        fs::write(&outside, "outside").expect("outside index");
+        std::os::unix::fs::symlink(&outside, web.join("index.html")).expect("symlink");
+        assert!(StaticSite::new(&web).is_err());
+    }
 }

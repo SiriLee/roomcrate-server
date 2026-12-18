@@ -101,6 +101,8 @@ impl DataStore {
                 .filter_map(Result::ok)
                 .any(|entry| entry.file_name() != LOCK_NAME);
             if has_other_entries {
+                drop(lock_file);
+                let _ = fs::remove_file(&lock_path);
                 return Err(StoreError::Unsafe {
                     path: data_dir.to_owned(),
                     reason: "directory is not empty and has no roomcrate marker".to_owned(),
@@ -256,6 +258,8 @@ mod tests {
         let error = DataStore::prepare(dir.path()).expect_err("must fail");
         assert!(error.to_string().contains("not safe"));
         assert!(dir.path().join("important.txt").exists());
+        assert!(!dir.path().join(LOCK_NAME).exists());
+        assert!(DataStore::prepare(dir.path()).is_err());
     }
 
     #[test]

@@ -7,7 +7,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use bytes::Bytes;
 use futures_util::TryStreamExt;
-use multer::{Field, Multipart};
+use multer::{Constraints, Field, Multipart, SizeLimit};
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
 use tokio_util::io::ReaderStream;
@@ -34,6 +34,7 @@ const MAX_LABEL_FIELD_BYTES: usize = 4 * 1024;
 const MAX_SNIFF_BYTES: usize = 8 * 1024;
 const BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const UPLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+const UPLOAD_TOTAL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Debug, Deserialize)]
 struct TextRequest {
@@ -105,7 +106,15 @@ pub async fn upload_file(
     let limits = ctx.state.limits();
     let permit = ctx.state.start_upload(&room_id, client.0).await?;
     let mut guard = UploadGuard::new(ctx.state.clone(), permit);
-    let result = process_multipart(ctx.state.as_ref(), &mut guard, boundary, body, &limits).await;
+    let result = match tokio::time::timeout(
+        UPLOAD_TOTAL_TIMEOUT,
+        process_multipart(ctx.state.as_ref(), &mut guard, boundary, body, &limits),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => Err(ApiError::invalid_request("上传超时")),
+    };
     match result {
         Ok(entry) => Ok(json_response(
             StatusCode::CREATED,
@@ -131,11 +140,18 @@ async fn process_multipart(
         .final_path()
         .ok_or_else(ApiError::internal_error)?
         .to_owned();
+    let max_total = limits.max_file_size_bytes.saturating_add(64 * 1024);
 
     let stream = body
         .into_data_stream()
         .map_err(|error| io::Error::other(error.to_string()));
-    let mut multipart = Multipart::new(stream, boundary);
+    let constraints = Constraints::new().size_limit(
+        SizeLimit::new()
+            .whole_stream(max_total)
+            .per_field(limits.max_file_size_bytes)
+            .for_field("sender_label", MAX_LABEL_FIELD_BYTES as u64),
+    );
+    let mut multipart = Multipart::with_constraints(stream, boundary, constraints);
 
     let mut file_seen = false;
     let mut file_name: Option<String> = None;
@@ -143,7 +159,6 @@ async fn process_multipart(
     let mut field_count = 0_usize;
     let mut total_bytes = 0_u64;
     let mut sniff_bytes = Vec::with_capacity(MAX_SNIFF_BYTES);
-    let max_total = limits.max_file_size_bytes.saturating_add(64 * 1024);
 
     loop {
         let next = tokio::select! {
@@ -154,7 +169,7 @@ async fn process_multipart(
         let mut field = match next {
             Ok(Ok(Some(field))) => field,
             Ok(Ok(None)) => break,
-            Ok(Err(_)) => return Err(ApiError::invalid_request("multipart 格式错误")),
+            Ok(Err(error)) => return Err(multipart_error(error)),
             Err(_) => return Err(ApiError::invalid_request("上传超时")),
         };
         field_count += 1;
@@ -291,7 +306,7 @@ async fn next_chunk(
         result = tokio::time::timeout(UPLOAD_IDLE_TIMEOUT, field.chunk()) => {
             match result {
                 Ok(Ok(chunk)) => Ok(chunk),
-                Ok(Err(_)) => Err(ApiError::invalid_request("multipart 数据错误")),
+                Ok(Err(error)) => Err(multipart_error(error)),
                 Err(_) => Err(ApiError::invalid_request("上传超时")),
             }
         }
@@ -452,5 +467,14 @@ fn write_error(error: io::Error) -> ApiError {
     } else {
         error!(%error, "upload write failed");
         ApiError::internal_error()
+    }
+}
+
+fn multipart_error(error: multer::Error) -> ApiError {
+    match error {
+        multer::Error::StreamSizeExceeded { .. } | multer::Error::FieldSizeExceeded { .. } => {
+            ApiError::content_too_large("multipart 请求超过大小限制")
+        }
+        _ => ApiError::invalid_request("multipart 格式错误"),
     }
 }

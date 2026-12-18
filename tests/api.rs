@@ -318,6 +318,34 @@ async fn auth_errors_and_request_validation() {
     .await;
     assert_eq!(status, 404);
     assert_eq!(error, "not_found");
+
+    // HEAD is not part of the API contract even though GET routes exist.
+    let response = server
+        .client
+        .head(server.url("/api/v1/room/entries"))
+        .header("X-Room-Code", &code)
+        .send()
+        .await
+        .expect("head");
+    assert_eq!(response.status(), 405);
+    assert_eq!(
+        response
+            .headers()
+            .get("allow")
+            .and_then(|value| value.to_str().ok()),
+        Some("GET")
+    );
+
+    // Duplicate file credentials in the query are rejected before lookup.
+    let response = server
+        .client
+        .get(server.url("/api/v1/files/e_missing?code=AAAAAA&code=BBBBBB"))
+        .send()
+        .await
+        .expect("duplicate query");
+    let (status, error, _) = error_code(response).await;
+    assert_eq!(status, 400);
+    assert_eq!(error, "invalid_request");
 }
 
 #[tokio::test]
@@ -330,6 +358,8 @@ async fn text_validation_rules() {
         json!({"text": "   \n"}),
         json!({"text": "ok", "sender_label": "a\nb"}),
         json!({"text": "ok", "sender_label": "123456789012345678901234567890123"}),
+        json!({"text": "ok", "sender_label": 123}),
+        json!({"text": "ok", "sender_label": "a\u{2028}b"}),
         json!({}),
     ] {
         let (status, error, _) = error_code(send_text(&server, &code, body).await).await;
@@ -470,7 +500,7 @@ async fn quota_and_capacity_errors() {
 #[tokio::test]
 async fn file_upload_download_preview_and_multipart_rules() {
     let server = start_server(Options::default()).await;
-    let (code, _) = create_room(&server).await;
+    let (code, host_token) = create_room(&server).await;
 
     let png = b"\x89PNG\r\n\x1a\nrest-of-image".to_vec();
     let response = upload_bytes(
@@ -646,7 +676,23 @@ async fn file_upload_download_preview_and_multipart_rules() {
     assert_eq!(error, "entry_not_found");
 
     // Deleting the file entry makes its download disappear.
-    let _ = entry_id;
+    let response = server
+        .client
+        .delete(server.url(&format!("/api/v1/room/entries/{entry_id}")))
+        .header("X-Host-Token", &host_token)
+        .send()
+        .await
+        .expect("delete");
+    assert_eq!(response.status(), 204);
+    let response = server
+        .client
+        .get(server.url(&format!("{url}?code={code}")))
+        .send()
+        .await
+        .expect("download after delete");
+    let (status, error, _) = error_code(response).await;
+    assert_eq!(status, 404);
+    assert_eq!(error, "entry_not_found");
 }
 
 #[tokio::test]
@@ -838,4 +884,84 @@ async fn request_size_field_count_and_multipart_media_errors() {
         .await
         .expect("accepted");
     assert_eq!(response.status(), 201);
+
+    // Part headers and framing count toward the stream limit as well.
+    let boundary = "BOUNDARY";
+    let mut raw = Vec::new();
+    raw.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    raw.extend_from_slice(b"Content-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\n");
+    raw.extend_from_slice(b"X-Pad: ");
+    raw.extend(std::iter::repeat_n(b'a', 100 * 1024));
+    raw.extend_from_slice(b"\r\n\r\nx\r\n");
+    raw.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    let response = server
+        .client
+        .post(server.url("/api/v1/room/files"))
+        .header("X-Room-Code", &code)
+        .header(
+            "Content-Type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(raw)
+        .send()
+        .await
+        .expect("huge part header");
+    let (status, error, _) = error_code(response).await;
+    assert_eq!(status, 413);
+    assert_eq!(error, "content_too_large");
+    let status = admin_request(&server, &AdminRequest::Status).await;
+    let data = status.data.expect("data");
+    assert_eq!(data["storage_reserved_bytes"], 0);
+    assert_eq!(data["active_uploads"], 0);
+}
+
+#[tokio::test]
+async fn entry_count_limit_is_enforced_via_http() {
+    let server = start_server(Options {
+        limits: Limits {
+            max_entries_per_room: 2,
+            max_room_storage_bytes: 1024 * 1024,
+            max_total_storage_bytes: 1024 * 1024,
+            create_rooms_per_hour_per_ip: 10,
+            ..Limits::default()
+        },
+        ..Options::default()
+    })
+    .await;
+    let (code, _) = create_room(&server).await;
+    for value in ["one", "two"] {
+        let response = send_text(&server, &code, json!({"text": value})).await;
+        assert_eq!(response.status(), 201);
+    }
+    let (status, error, _) =
+        error_code(send_text(&server, &code, json!({"text": "three"})).await).await;
+    assert_eq!(status, 507);
+    assert_eq!(error, "storage_exceeded");
+    let response = upload_bytes(&server, &code, "a.txt", b"x".to_vec(), None).await;
+    let (status, error, _) = error_code(response).await;
+    assert_eq!(status, 507);
+    assert_eq!(error, "storage_exceeded");
+}
+
+#[tokio::test]
+async fn shutdown_rejects_new_http_requests() {
+    let server = start_server(Options::default()).await;
+    server.state.begin_shutdown();
+    let response = server
+        .client
+        .post(server.url("/api/v1/rooms"))
+        .send()
+        .await
+        .expect("create during shutdown");
+    assert_eq!(response.status(), 503);
+    let (_, error, _) = error_code(response).await;
+    assert_eq!(error, "server_busy");
+    let response = server
+        .client
+        .get(server.url("/healthz"))
+        .send()
+        .await
+        .expect("health during shutdown");
+    assert_eq!(response.status(), 503);
+    assert!(response.headers().get("retry-after").is_some());
 }

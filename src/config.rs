@@ -103,25 +103,27 @@ impl Config {
     /// Validate filesystem paths that only the daemon needs.
     pub fn validate_serve_paths(&self) -> Result<(), ConfigError> {
         if let Some(dir) = &self.static_dir {
-            let metadata = fs::metadata(dir).map_err(|error| {
+            let root = fs::canonicalize(dir).map_err(|error| {
                 ConfigError::Invalid(format!(
                     "static directory {} is not accessible: {error}",
                     dir.display()
                 ))
             })?;
-            if !metadata.is_dir() {
+            if !root.is_dir() {
                 return Err(ConfigError::Invalid(format!(
                     "static directory {} is not a directory",
                     dir.display()
                 )));
             }
-            let index = dir.join("index.html");
-            if !fs::metadata(&index)
-                .map(|metadata| metadata.is_file())
-                .unwrap_or(false)
-            {
+            let index = fs::canonicalize(root.join("index.html")).map_err(|error| {
+                ConfigError::Invalid(format!(
+                    "static directory {} must contain index.html: {error}",
+                    dir.display()
+                ))
+            })?;
+            if !index.is_file() || !index.starts_with(&root) {
                 return Err(ConfigError::Invalid(format!(
-                    "static directory {} must contain index.html",
+                    "static directory {} index.html must be a file inside the static directory",
                     dir.display()
                 )));
             }
@@ -387,5 +389,21 @@ data_dir = "/tmp/roomcrate-data"
         assert!(config.validate_serve_paths().is_err());
         fs::write(dir.path().join("index.html"), "ok").expect("index");
         config.validate_serve_paths().expect("valid static dir");
+    }
+
+    #[test]
+    fn static_index_symlink_escape_is_rejected() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let web = dir.path().join("web");
+        fs::create_dir(&web).expect("web dir");
+        let outside = dir.path().join("outside.html");
+        fs::write(&outside, "outside").expect("outside index");
+        std::os::unix::fs::symlink(&outside, web.join("index.html")).expect("symlink index");
+        let text = format!("{MINIMAL}\nstatic_dir = {:?}\n", web.display().to_string());
+        let config = Config::from_toml_str(&text).expect("config");
+        let error = config
+            .validate_serve_paths()
+            .expect_err("escaping index must fail");
+        assert!(error.to_string().contains("inside the static directory"));
     }
 }

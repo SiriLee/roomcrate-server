@@ -38,10 +38,14 @@ pub fn normalize_label(input: Option<&str>, max_chars: u64) -> Result<Option<Str
     if trimmed.chars().count() as u64 > max_chars {
         return Err(LabelError::TooLong);
     }
-    if trimmed.chars().any(char::is_control) {
+    if trimmed.chars().any(is_disallowed_label_character) {
         return Err(LabelError::ControlCharacter);
     }
     Ok(Some(trimmed.to_owned()))
+}
+
+fn is_disallowed_label_character(character: char) -> bool {
+    character.is_control() || matches!(character, '\u{2028}' | '\u{2029}')
 }
 
 /// Reduce an upload filename to a safe display name.
@@ -135,6 +139,10 @@ mod tests {
             normalize_label(Some("a\nb"), 32),
             Err(LabelError::ControlCharacter)
         );
+        assert_eq!(
+            normalize_label(Some("a\u{2028}b"), 32),
+            Err(LabelError::ControlCharacter)
+        );
         assert_eq!(normalize_label(Some("123456"), 5), Err(LabelError::TooLong));
     }
 
@@ -206,7 +214,7 @@ mod tests {
             max in 1_u64..100,
         ) {
             if let Ok(Some(label)) = normalize_label(input.as_deref(), max) {
-                prop_assert!(!label.chars().any(char::is_control));
+                prop_assert!(!label.chars().any(is_disallowed_label_character));
                 prop_assert!(label.chars().count() as u64 <= max);
                 prop_assert_eq!(label.trim(), label.as_str());
             }

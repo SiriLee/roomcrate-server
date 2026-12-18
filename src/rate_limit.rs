@@ -53,7 +53,7 @@ impl RateLimiter {
         ip: IpAddr,
         max_per_hour: u64,
         now: Instant,
-    ) -> Result<(), Duration> {
+    ) -> Result<Instant, Duration> {
         let key = IpKey::from_ip(ip);
         let mut state = self.state.lock();
         let entries = state.creates.entry(key).or_default();
@@ -64,7 +64,18 @@ impl RateLimiter {
             return Err(retry);
         }
         entries.push_back(now);
-        Ok(())
+        Ok(now)
+    }
+
+    /// Undo a previously reserved create attempt, e.g. when no room was created.
+    pub fn refund_create(&self, ip: IpAddr, token: Instant) {
+        let key = IpKey::from_ip(ip);
+        let mut state = self.state.lock();
+        if let Some(entries) = state.creates.get_mut(&key)
+            && let Some(position) = entries.iter().position(|entry| *entry == token)
+        {
+            entries.remove(position);
+        }
     }
 
     /// Check whether a well-formed invite-code lookup is currently blocked.
@@ -169,6 +180,17 @@ mod tests {
         limiter
             .check_create(ip, 3, start + CREATE_WINDOW)
             .expect("window slid");
+    }
+
+    #[test]
+    fn failed_create_can_be_refunded() {
+        let limiter = RateLimiter::new();
+        let ip = ip(30);
+        let start = Instant::now();
+        let token = limiter.check_create(ip, 1, start).expect("allowed");
+        assert!(limiter.check_create(ip, 1, start).is_err());
+        limiter.refund_create(ip, token);
+        limiter.check_create(ip, 1, start).expect("refunded");
     }
 
     #[test]

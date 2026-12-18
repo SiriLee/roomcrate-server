@@ -7,7 +7,7 @@ use std::time::Duration;
 use clap::Parser;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 use roomcrate::admin::{self, AdminServer};
 use roomcrate::app::build_app;
@@ -98,9 +98,20 @@ async fn serve(config: Config) -> Result<(), Box<dyn Error>> {
 
     shutdown_signal().await;
     info!("shutdown signal received");
+    state.begin_shutdown();
     shutdown.cancel();
     server.abort();
     let _ = server.await;
+    state
+        .wait_for_requests_to_drain(Duration::from_secs(10))
+        .await;
+    let remaining = state.active_requests();
+    if remaining > 0 {
+        warn!(
+            remaining,
+            "requests still active after shutdown grace period"
+        );
+    }
     if tokio::time::timeout(Duration::from_secs(2), &mut admin_task)
         .await
         .is_err()

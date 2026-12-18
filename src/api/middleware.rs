@@ -44,9 +44,25 @@ pub async fn request_middleware(
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
     let is_api = path == "/api" || path.starts_with("/api/");
+    let is_cors = path == "/api/v1" || path.starts_with("/api/v1/");
+    let request_guard = ctx.state.try_enter_request();
+    let shutting_down = request_guard.is_none();
 
-    let is_preflight = is_api && method == Method::OPTIONS && origin.is_some();
-    let mut response = if is_preflight {
+    let is_preflight = is_cors && method == Method::OPTIONS && origin.is_some();
+    let mut response = if shutting_down {
+        if is_api {
+            ApiError::server_busy(1).into_response()
+        } else {
+            let mut response = empty_response(StatusCode::SERVICE_UNAVAILABLE);
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            response
+        }
+    } else if is_preflight {
         let mut response = empty_response(StatusCode::NO_CONTENT);
         if let Some(origin) = origin.as_deref() {
             apply_preflight_cors(&ctx, &mut response, origin);
@@ -58,7 +74,8 @@ pub async fn request_middleware(
 
     if is_api {
         response = normalize_api_error(response);
-        if let Some(origin) = origin.as_deref()
+        if is_cors
+            && let Some(origin) = origin.as_deref()
             && !is_preflight
         {
             apply_actual_cors(&ctx, &mut response, origin);
@@ -89,6 +106,7 @@ pub async fn request_middleware(
         bytes,
         "request"
     );
+    drop(request_guard);
     response
 }
 

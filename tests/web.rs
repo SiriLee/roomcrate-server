@@ -244,6 +244,35 @@ async fn cors_preflight_and_actual_requests() {
             .is_none()
     );
 
+    // CORS is scoped to /api/v1, not the whole /api prefix.
+    let response = server
+        .client
+        .request(reqwest::Method::OPTIONS, server.url("/api/not-v1"))
+        .header("Origin", "http://example.test")
+        .header("Access-Control-Request-Method", "GET")
+        .send()
+        .await
+        .expect("non-v1 preflight");
+    assert!(
+        response
+            .headers()
+            .get("access-control-allow-origin")
+            .is_none()
+    );
+    let response = server
+        .client
+        .get(server.url("/api/not-v1"))
+        .header("Origin", "http://example.test")
+        .send()
+        .await
+        .expect("non-v1 actual");
+    assert!(
+        response
+            .headers()
+            .get("access-control-allow-origin")
+            .is_none()
+    );
+
     let response = server
         .client
         .get(server.url("/"))
