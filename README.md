@@ -7,7 +7,7 @@
 
 RoomCrate 的后端服务：一个无账户、凭邀请码访问的局域网临时投递房。房间内共享文本与文件，创建者手动关闭或最长 24 小时到期；关闭、到期或服务重启即清空。
 
-服务同时提供 `/api/v1` HTTP API 和可选的前端静态资源托管。前端项目见 [roomcrate-web](https://github.com/narrandi/roomcrate-web)。
+服务同时提供 `/api/v1` HTTP API 和可选的前端静态资源托管。前端项目见 [roomcrate-web](https://github.com/narrandi/roomcrate-web)；容器镜像发布在 [Docker Hub](https://hub.docker.com/r/slevdocker/roomcrate-server)，静态二进制见 [GitHub Releases](https://github.com/narrandi/roomcrate-server/releases)。
 
 ## 功能
 
