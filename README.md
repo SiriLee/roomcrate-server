@@ -31,7 +31,7 @@ cargo build --release
 创建配置（示例占位路径按实际部署替换）：
 
 ```toml
-listen = "127.0.0.1:8080"            # required
+listen = "127.0.0.1:8080"            # required; use a LAN address for LAN access
 data_dir = "/path/to/roomcrate-data" # required
 admin_socket = "/path/to/roomcrate-admin.sock" # required
 # static_dir = "/path/to/roomcrate-web"       # optional; must contain index.html
