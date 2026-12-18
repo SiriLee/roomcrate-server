@@ -1,7 +1,12 @@
 //! RoomCrate server library.
 
+pub mod auth;
 pub mod cli;
+pub mod clock;
 pub mod config;
+pub mod model;
+pub mod net;
+pub mod rate_limit;
 
 /// Crate version reported by the CLI.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
