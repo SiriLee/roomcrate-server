@@ -32,6 +32,7 @@ const MAX_TEXT_BODY_BYTES: usize = 128 * 1024;
 const MAX_MULTIPART_PARTS: usize = 16;
 const MAX_LABEL_FIELD_BYTES: usize = 4 * 1024;
 const MAX_SNIFF_BYTES: usize = 8 * 1024;
+const BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const UPLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Deserialize)]
@@ -69,8 +70,9 @@ pub async fn send_text(
     let code = header_value(&headers, "x-room-code");
     let room_id = ctx.state.authenticate_room(code, client.0).await?;
     require_json(&headers)?;
-    let bytes = to_bytes(body, MAX_TEXT_BODY_BYTES)
+    let bytes = tokio::time::timeout(BODY_READ_TIMEOUT, to_bytes(body, MAX_TEXT_BODY_BYTES))
         .await
+        .map_err(|_| ApiError::invalid_request("请求体读取超时"))?
         .map_err(|_| ApiError::content_too_large("请求体过大"))?;
     let request: TextRequest = serde_json::from_slice(&bytes)
         .map_err(|_| ApiError::invalid_request("请求体不是有效的 JSON"))?;

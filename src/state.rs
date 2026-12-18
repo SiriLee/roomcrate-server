@@ -250,13 +250,6 @@ impl AppState {
         self.sweep_expired().await;
 
         let room_id = generate_room_id().map_err(internal_random_error)?;
-        if let Err(error) = self.store.create_room_dir(&room_id).await {
-            if is_storage_full(&error) {
-                return Err(ApiError::storage_exceeded("磁盘空间不足"));
-            }
-            error!(%error, "failed to create room directory");
-            return Err(ApiError::internal_error());
-        }
 
         let expires_at = now_wall + TimeDuration::seconds(ROOM_TTL_SECS as i64);
         let expires_mono = now_mono + Duration::from_secs(ROOM_TTL_SECS);
@@ -287,6 +280,16 @@ impl AppState {
                 || core.host_index.contains_key(&host_digest_value)
             {
                 continue;
+            }
+            // Create the room directory while holding the state lock so an
+            // admin orphan cleanup cannot mistake a newly-created room for an
+            // unreferenced directory.
+            if let Err(error) = self.store.create_room_dir(&room_id) {
+                if is_storage_full(&error) {
+                    break Err(ApiError::storage_exceeded("磁盘空间不足"));
+                }
+                error!(%error, "failed to create room directory");
+                break Err(ApiError::internal_error());
             }
             let room = Room {
                 id: room_id.clone(),
@@ -325,10 +328,7 @@ impl AppState {
                     expires_at,
                 ))
             }
-            Err(error) => {
-                let _ = self.store.remove_room_dir(&room_id).await;
-                Err(error)
-            }
+            Err(error) => Err(error),
         }
     }
 

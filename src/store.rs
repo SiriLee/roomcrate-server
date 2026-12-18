@@ -182,10 +182,10 @@ impl DataStore {
         self.tmp_dir().join(format!("{upload_id}.part"))
     }
 
-    pub async fn create_room_dir(&self, room_id: &str) -> io::Result<()> {
+    pub fn create_room_dir(&self, room_id: &str) -> io::Result<()> {
         let path = self.room_dir(room_id);
-        tokio::fs::create_dir(&path).await?;
-        let _ = tokio::fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).await;
+        fs::create_dir(&path)?;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o700));
         Ok(())
     }
 
@@ -305,7 +305,7 @@ mod tests {
     async fn temp_file_can_be_committed_atomically() {
         let dir = temp_dir();
         let store = DataStore::prepare(dir.path()).expect("prepare");
-        store.create_room_dir("r_test").await.expect("room dir");
+        store.create_room_dir("r_test").expect("room dir");
         let (mut file, temp) = store.create_temp_file("u_test").await.expect("temp");
         file.write_all(b"hello").await.expect("write");
         file.shutdown().await.expect("shutdown");
