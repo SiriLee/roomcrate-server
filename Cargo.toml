@@ -1,0 +1,67 @@
+[package]
+name = "roomcrate"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+description = "Temporary invite-code rooms for LAN text and file sharing"
+repository = "https://github.com/SiriLee/roomcrate-server"
+
+[lib]
+name = "roomcrate"
+path = "src/lib.rs"
+
+[[bin]]
+name = "roomcrate"
+path = "src/main.rs"
+
+[dependencies]
+axum = "0.8"
+base64 = "0.22"
+bytes = "1"
+clap = { version = "4", features = ["derive", "env"] }
+fs2 = "0.4"
+futures-util = "0.3"
+getrandom = "0.2"
+http = "1"
+httpdate = "1"
+infer = "0.16"
+ipnet = { version = "2", features = ["serde"] }
+mime_guess = "2"
+multer = "3"
+parking_lot = "0.12"
+percent-encoding = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "1"
+time = { version = "0.3", features = ["formatting", "macros"] }
+tokio = { version = "1", features = [
+    "fs",
+    "io-util",
+    "macros",
+    "net",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "time",
+] }
+tokio-util = { version = "0.7", features = ["io"] }
+toml = "0.8"
+tower = "0.5"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "json"] }
+url = "2"
+
+[dev-dependencies]
+http-body-util = "0.1"
+proptest = "1"
+reqwest = { version = "0.12", default-features = false, features = [
+    "json",
+    "multipart",
+    "stream",
+] }
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
+
+[lints.rust]
+unsafe_code = "forbid"
