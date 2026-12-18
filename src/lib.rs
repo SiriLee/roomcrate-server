@@ -4,9 +4,13 @@ pub mod auth;
 pub mod cli;
 pub mod clock;
 pub mod config;
+pub mod error;
 pub mod model;
 pub mod net;
 pub mod rate_limit;
+pub mod state;
+pub mod store;
+pub mod validation;
 
 /// Crate version reported by the CLI.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
