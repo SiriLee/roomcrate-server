@@ -38,6 +38,10 @@ pub struct DataStore {
     _lock: File,
 }
 
+pub fn is_storage_full(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::StorageFull || error.raw_os_error() == Some(28)
+}
+
 impl DataStore {
     /// Prepare a dedicated data directory for a single server instance.
     ///

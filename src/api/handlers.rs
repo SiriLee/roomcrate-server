@@ -20,6 +20,7 @@ use crate::error::ApiError;
 use crate::http_util::{empty_response, json_response};
 use crate::model::{Entry, EntryContent};
 use crate::state::{AppState, UploadGuard};
+use crate::store::is_storage_full;
 use crate::validation::{
     FilenameError, LabelError, TextError, content_disposition, normalize_label, sanitize_filename,
     sniff_file_type, validate_text,
@@ -179,8 +180,12 @@ async fn process_multipart(
                     .create_temp_file(&upload_id)
                     .await
                     .map_err(|error| {
-                        error!(%error, "failed to create upload temp file");
-                        ApiError::internal_error()
+                        if is_storage_full(&error) {
+                            ApiError::storage_exceeded("磁盘空间不足")
+                        } else {
+                            error!(%error, "failed to create upload temp file");
+                            ApiError::internal_error()
+                        }
                     })?;
                 file_seen = true;
                 file_name = Some(clean_name);
@@ -258,6 +263,9 @@ async fn process_multipart(
         Ok(()) => guard.mark_renamed(),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Err(ApiError::room_not_found());
+        }
+        Err(error) if is_storage_full(&error) => {
+            return Err(ApiError::storage_exceeded("磁盘空间不足"));
         }
         Err(error) => {
             error!(%error, "failed to commit upload temp file");
@@ -437,7 +445,7 @@ fn filename_error(_error: FilenameError) -> ApiError {
 }
 
 fn write_error(error: io::Error) -> ApiError {
-    if error.kind() == io::ErrorKind::StorageFull || error.raw_os_error() == Some(28) {
+    if is_storage_full(&error) {
         ApiError::storage_exceeded("磁盘空间不足")
     } else {
         error!(%error, "upload write failed");

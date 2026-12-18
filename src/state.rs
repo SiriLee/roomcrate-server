@@ -24,7 +24,7 @@ use crate::model::{
 };
 use crate::net::canonical_ip;
 use crate::rate_limit::{RateLimiter, retry_after_seconds};
-use crate::store::DataStore;
+use crate::store::{DataStore, is_storage_full};
 
 const CONCURRENCY_RETRY_AFTER_SECS: u64 = 1;
 
@@ -246,9 +246,14 @@ impl AppState {
         {
             return Err(ApiError::rate_limited(retry_after_seconds(wait)));
         }
+        // Reclaim expired rooms before enforcing the active-room cap.
+        self.sweep_expired().await;
 
         let room_id = generate_room_id().map_err(internal_random_error)?;
         if let Err(error) = self.store.create_room_dir(&room_id).await {
+            if is_storage_full(&error) {
+                return Err(ApiError::storage_exceeded("磁盘空间不足"));
+            }
             error!(%error, "failed to create room directory");
             return Err(ApiError::internal_error());
         }
