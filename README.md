@@ -1,5 +1,10 @@
 # RoomCrate Server
 
+[![CI](https://github.com/narrandi/roomcrate-server/actions/workflows/ci.yml/badge.svg)](https://github.com/narrandi/roomcrate-server/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/narrandi/roomcrate-server?sort=semver)](https://github.com/narrandi/roomcrate-server/releases)
+[![Docker Hub](https://img.shields.io/badge/Docker%20Hub-slevdocker%2Froomcrate--server-2496ED?logo=docker&logoColor=white)](https://hub.docker.com/r/slevdocker/roomcrate-server)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 RoomCrate 的后端服务：一个无账户、凭邀请码访问的局域网临时投递房。房间内共享文本与文件，创建者手动关闭或最长 24 小时到期；关闭、到期或服务重启即清空。
 
 服务同时提供 `/api/v1` HTTP API 和可选的前端静态资源托管。前端项目见 [roomcrate-web](https://github.com/narrandi/roomcrate-web)。
@@ -79,7 +84,7 @@ docker build -t roomcrate:local .
 docker run --rm roomcrate:local --version
 ```
 
-发布镜像位于 Docker Hub：`slevdocker/roomcrate-server`；版本标签形如 `0.1.0`，生产环境建议固定版本标签，不要依赖 `latest`。
+发布镜像位于 [Docker Hub](https://hub.docker.com/r/slevdocker/roomcrate-server)（`slevdocker/roomcrate-server`）；版本标签形如 `0.1.0`，生产环境建议固定版本标签，不要依赖 `latest`。
 
 运行要求：
 
