@@ -17,7 +17,7 @@ RoomCrate 的后端服务：一个无账户、凭邀请码访问的局域网临�
 
 ## 技术栈
 
-Rust（stable，edition 2024）、`tokio`、`axum`、`serde`、`clap`、`tracing`；单二进制 `roomcrate`，同时作为守护进程和管理 CLI。
+Rust（stable `1.98.1`，固定于 `rust-toolchain.toml`；edition 2024）、`tokio`、`axum`、`serde`、`clap`、`tracing`；单二进制 `roomcrate`，同时作为守护进程和管理 CLI。
 
 ## 快速开始
 
