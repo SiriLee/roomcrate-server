@@ -90,7 +90,8 @@ docker run --rm roomcrate:local --version
 
 - 配置文件仍由宿主机提供并挂载到 `/etc/roomcrate/config.toml`；镜像默认通过 `ROOMCRATE_CONFIG` 指向该路径。
 - `/var/lib/roomcrate` 与 `/run/roomcrate` 需要可写容器卷；服务以 UID `10001` 运行。使用命名卷时属主由镜像目录初始化；使用宿主机目录时需确保其属主为 `10001:10001`、权限为 `0700`。
-- 建议使用 host 网络：配置中的监听地址可直接使用宿主机的 LAN/VPN 地址，UFW 规则继续生效，按客户端 IP 的限速也能看到真实来源地址。Bridge 网络需要把监听地址改为 `0.0.0.0`，并注意 Docker 发布端口会绕过 UFW。
+- 默认使用 Bridge 网络：容器内配置的 `listen` 应设为 `0.0.0.0:8080`，再通过 `ports` 发布到宿主机。例如 `8080:8080` 发布到全部接口，`192.168.1.10:8080:8080` 则只绑定指定宿主机地址。Docker 发布端口会绕过 UFW，需要用端口绑定和网络边界控制访问。
+- 需要 UFW 继续约束端口或直接使用宿主机 LAN 地址时，可以改用 host 网络并让 `listen` 使用宿主机地址；该模式依赖 Linux 宿主网络栈，可移植性较低。
 - 容器停止使用 `SIGTERM`，建议设置足够的停止宽限期（例如 Compose 中的 `stop_grace_period: 20s`），以便服务排空请求并清理数据目录。
 
 完整 Compose 示例见 [compose.yaml.example](compose.yaml.example)。容器内管理 CLI 示例：
@@ -103,7 +104,7 @@ docker exec roomcrate /usr/local/bin/roomcrate admin --json status
 
 ```bash
 docker run -d --name roomcrate \
-  --network host \
+  -p 8080:8080 \
   --read-only --tmpfs /tmp \
   --cap-drop ALL --security-opt no-new-privileges:true \
   -v /etc/roomcrate/config.toml:/etc/roomcrate/config.toml:ro \

@@ -1,14 +1,16 @@
 # Example Compose deployment. Copy the file to the host and adjust the image
 # tag and configuration path if needed.
 #
-# Host networking keeps the configured listen address, real client source
-# addresses for per-IP rate limiting, and the host firewall rules.
+# The container uses bridge networking and the mounted configuration should
+# listen on 0.0.0.0:8080. Pin the host address in `ports` when the service
+# should not be reachable on every host interface.
 services:
   roomcrate:
     image: slevdocker/roomcrate-server:0.1.0
     container_name: roomcrate
     restart: unless-stopped
-    network_mode: host
+    ports:
+      - "8080:8080/tcp"
     read_only: true
     stop_grace_period: 20s
     volumes:
