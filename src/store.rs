@@ -1,6 +1,6 @@
 use std::fs::{self, File, OpenOptions};
-use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use fs2::FileExt;
@@ -75,30 +75,33 @@ impl DataStore {
         }
 
         let lock_path = data_dir.join(LOCK_NAME);
-        match fs::symlink_metadata(&lock_path) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                return Err(StoreError::Unsafe {
-                    path: lock_path,
-                    reason: "lock file is a symlink".to_owned(),
-                });
-            }
-            Ok(metadata) if !metadata.is_file() => {
-                return Err(StoreError::Unsafe {
-                    path: lock_path,
-                    reason: "lock entry is not a regular file".to_owned(),
-                });
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(io_error("stat data directory lock")(error)),
-        }
         let lock_file = OpenOptions::new()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(&lock_path)
-            .map_err(io_error("open data directory lock"))?;
+            .map_err(|error| {
+                if error.raw_os_error() == Some(libc::ELOOP) {
+                    StoreError::Unsafe {
+                        path: lock_path.clone(),
+                        reason: "lock file is a symlink".to_owned(),
+                    }
+                } else {
+                    io_error("open data directory lock")(error)
+                }
+            })?;
+        if !lock_file
+            .metadata()
+            .map_err(io_error("stat data directory lock"))?
+            .is_file()
+        {
+            return Err(StoreError::Unsafe {
+                path: lock_path,
+                reason: "lock entry is not a regular file".to_owned(),
+            });
+        }
         lock_file.try_lock_exclusive().map_err(|error| {
             if error.kind() == io::ErrorKind::WouldBlock {
                 StoreError::Locked(data_dir.to_owned())
@@ -109,21 +112,25 @@ impl DataStore {
         let _ = lock_file.set_permissions(fs::Permissions::from_mode(0o600));
 
         let marker_path = data_dir.join(MARKER_NAME);
-        match fs::symlink_metadata(&marker_path) {
-            Ok(metadata) => {
-                if metadata.file_type().is_symlink() {
-                    return Err(StoreError::Unsafe {
-                        path: marker_path,
-                        reason: "marker is a symlink".to_owned(),
-                    });
-                }
-                if !metadata.is_file() {
+        match OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&marker_path)
+        {
+            Ok(mut marker_file) => {
+                if !marker_file
+                    .metadata()
+                    .map_err(io_error("stat data directory marker"))?
+                    .is_file()
+                {
                     return Err(StoreError::Unsafe {
                         path: marker_path,
                         reason: "marker is not a regular file".to_owned(),
                     });
                 }
-                let marker = fs::read_to_string(&marker_path)
+                let mut marker = String::new();
+                marker_file
+                    .read_to_string(&mut marker)
                     .map_err(io_error("read data directory marker"))?;
                 if marker != MARKER_VALUE {
                     return Err(StoreError::Unsafe {
@@ -131,6 +138,12 @@ impl DataStore {
                         reason: "marker has an unsupported format or version".to_owned(),
                     });
                 }
+            }
+            Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+                return Err(StoreError::Unsafe {
+                    path: marker_path,
+                    reason: "marker is a symlink".to_owned(),
+                });
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 let has_other_entries = fs::read_dir(data_dir)
@@ -145,9 +158,16 @@ impl DataStore {
                         reason: "directory is not empty and has no roomcrate marker".to_owned(),
                     });
                 }
-                fs::write(&marker_path, MARKER_VALUE)
+                let mut marker_file = OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .mode(0o600)
+                    .custom_flags(libc::O_NOFOLLOW)
+                    .open(&marker_path)
                     .map_err(io_error("write data directory marker"))?;
-                let _ = fs::set_permissions(&marker_path, fs::Permissions::from_mode(0o600));
+                marker_file
+                    .write_all(MARKER_VALUE.as_bytes())
+                    .map_err(io_error("write data directory marker"))?;
             }
             Err(error) => return Err(io_error("stat data directory marker")(error)),
         }
