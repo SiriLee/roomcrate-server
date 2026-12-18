@@ -144,6 +144,15 @@ async fn graceful_shutdown_restart_and_log_redaction() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("rooms:"));
     assert!(stdout.contains("max_rooms = 20"));
+    let output = Command::new(env!("CARGO_BIN_EXE_roomcrate"))
+        .env("ROOMCRATE_CONFIG", &config_path)
+        .args(["admin", "status"])
+        .output()
+        .expect("admin cli via env");
+    assert!(
+        output.status.success(),
+        "admin CLI should accept ROOMCRATE_CONFIG"
+    );
 
     let created: Value = client
         .post(format!("{base}/api/v1/rooms"))
