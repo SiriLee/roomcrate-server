@@ -67,8 +67,31 @@ impl DataStore {
                 reason: "not a directory".to_owned(),
             });
         }
+        if metadata.permissions().mode() & 0o022 != 0 {
+            return Err(StoreError::Unsafe {
+                path: data_dir.to_owned(),
+                reason: "directory is writable by group or others".to_owned(),
+            });
+        }
 
         let lock_path = data_dir.join(LOCK_NAME);
+        match fs::symlink_metadata(&lock_path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(StoreError::Unsafe {
+                    path: lock_path,
+                    reason: "lock file is a symlink".to_owned(),
+                });
+            }
+            Ok(metadata) if !metadata.is_file() => {
+                return Err(StoreError::Unsafe {
+                    path: lock_path,
+                    reason: "lock entry is not a regular file".to_owned(),
+                });
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_error("stat data directory lock")(error)),
+        }
         let lock_file = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -83,34 +106,50 @@ impl DataStore {
                 io_error("lock data directory")(error)
             }
         })?;
-        let _ = fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o600));
+        let _ = lock_file.set_permissions(fs::Permissions::from_mode(0o600));
 
         let marker_path = data_dir.join(MARKER_NAME);
-        if marker_path.exists() {
-            let marker =
-                fs::read_to_string(&marker_path).map_err(io_error("read data directory marker"))?;
-            if marker != MARKER_VALUE {
-                return Err(StoreError::Unsafe {
-                    path: data_dir.to_owned(),
-                    reason: "marker has an unsupported format or version".to_owned(),
-                });
+        match fs::symlink_metadata(&marker_path) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() {
+                    return Err(StoreError::Unsafe {
+                        path: marker_path,
+                        reason: "marker is a symlink".to_owned(),
+                    });
+                }
+                if !metadata.is_file() {
+                    return Err(StoreError::Unsafe {
+                        path: marker_path,
+                        reason: "marker is not a regular file".to_owned(),
+                    });
+                }
+                let marker = fs::read_to_string(&marker_path)
+                    .map_err(io_error("read data directory marker"))?;
+                if marker != MARKER_VALUE {
+                    return Err(StoreError::Unsafe {
+                        path: marker_path,
+                        reason: "marker has an unsupported format or version".to_owned(),
+                    });
+                }
             }
-        } else {
-            let has_other_entries = fs::read_dir(data_dir)
-                .map_err(io_error("read data directory"))?
-                .filter_map(Result::ok)
-                .any(|entry| entry.file_name() != LOCK_NAME);
-            if has_other_entries {
-                drop(lock_file);
-                let _ = fs::remove_file(&lock_path);
-                return Err(StoreError::Unsafe {
-                    path: data_dir.to_owned(),
-                    reason: "directory is not empty and has no roomcrate marker".to_owned(),
-                });
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let has_other_entries = fs::read_dir(data_dir)
+                    .map_err(io_error("read data directory"))?
+                    .filter_map(Result::ok)
+                    .any(|entry| entry.file_name() != LOCK_NAME);
+                if has_other_entries {
+                    drop(lock_file);
+                    let _ = fs::remove_file(&lock_path);
+                    return Err(StoreError::Unsafe {
+                        path: data_dir.to_owned(),
+                        reason: "directory is not empty and has no roomcrate marker".to_owned(),
+                    });
+                }
+                fs::write(&marker_path, MARKER_VALUE)
+                    .map_err(io_error("write data directory marker"))?;
+                let _ = fs::set_permissions(&marker_path, fs::Permissions::from_mode(0o600));
             }
-            fs::write(&marker_path, MARKER_VALUE)
-                .map_err(io_error("write data directory marker"))?;
-            let _ = fs::set_permissions(&marker_path, fs::Permissions::from_mode(0o600));
+            Err(error) => return Err(io_error("stat data directory marker")(error)),
         }
 
         for managed in ["rooms", "tmp"] {
@@ -293,6 +332,42 @@ mod tests {
         fs::write(dir.path().join(MARKER_NAME), "other\n").expect("marker");
         let error = DataStore::prepare(dir.path()).expect_err("must fail");
         assert!(error.to_string().contains("unsupported"));
+    }
+
+    #[test]
+    fn prepare_rejects_group_or_world_writable_directory() {
+        let dir = temp_dir();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o777)).expect("chmod");
+        let error = DataStore::prepare(dir.path()).expect_err("must fail");
+        assert!(error.to_string().contains("writable"));
+    }
+
+    #[test]
+    fn prepare_rejects_symlinked_lock_without_touching_target() {
+        let dir = temp_dir();
+        let other = temp_dir();
+        let target = other.path().join("target");
+        fs::write(&target, "x").expect("write");
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).expect("chmod");
+        std::os::unix::fs::symlink(&target, dir.path().join(LOCK_NAME)).expect("symlink");
+        let error = DataStore::prepare(dir.path()).expect_err("must fail");
+        assert!(error.to_string().contains("symlink"));
+        let mode = fs::metadata(&target).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o644);
+    }
+
+    #[test]
+    fn prepare_rejects_symlinked_marker() {
+        let dir = temp_dir();
+        let marker_dir = temp_dir();
+        let marker = marker_dir.path().join("marker");
+        fs::write(&marker, MARKER_VALUE).expect("write");
+        std::os::unix::fs::symlink(&marker, dir.path().join(MARKER_NAME)).expect("symlink");
+        fs::create_dir(dir.path().join("rooms")).expect("rooms");
+        fs::write(dir.path().join("rooms/keep"), "keep").expect("keep");
+        let error = DataStore::prepare(dir.path()).expect_err("must fail");
+        assert!(error.to_string().contains("symlink"));
+        assert!(dir.path().join("rooms/keep").exists());
     }
 
     #[test]
