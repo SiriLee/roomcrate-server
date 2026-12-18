@@ -1,5 +1,6 @@
 use std::fs;
 use std::io;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -150,8 +151,9 @@ async fn serve_static_file(
     head: bool,
     headers: &HeaderMap,
 ) -> Response {
-    let metadata = match tokio::fs::metadata(path).await {
-        Ok(metadata) if metadata.is_file() => metadata,
+    // Reject non-regular files before opening: opening a FIFO would block.
+    match tokio::fs::metadata(path).await {
+        Ok(metadata) if metadata.is_file() => {}
         Ok(_) => return empty_response(StatusCode::NOT_FOUND),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return empty_response(StatusCode::NOT_FOUND);
@@ -160,17 +162,30 @@ async fn serve_static_file(
             warn!(path = %path.display(), %error, "failed to stat static file");
             return empty_response(StatusCode::INTERNAL_SERVER_ERROR);
         }
-    };
-    let canonical = match tokio::fs::canonicalize(path).await {
-        Ok(path) => path,
-        Err(error) => {
-            warn!(path = %path.display(), %error, "failed to canonicalize static file");
+    }
+    let file = match tokio::fs::File::open(path).await {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return empty_response(StatusCode::NOT_FOUND);
         }
+        Err(error) => {
+            warn!(path = %path.display(), %error, "failed to open static file");
+            return empty_response(StatusCode::INTERNAL_SERVER_ERROR);
+        }
     };
-    if !canonical.starts_with(site.root()) {
+    // Check the opened descriptor, not the path, so a symlink swapped in after
+    // validation cannot redirect the response outside the static root.
+    if !opened_file_within_root(&file, site.root()) {
         return empty_response(StatusCode::NOT_FOUND);
     }
+    let metadata = match file.metadata().await {
+        Ok(metadata) if metadata.is_file() => metadata,
+        Ok(_) => return empty_response(StatusCode::NOT_FOUND),
+        Err(error) => {
+            warn!(path = %path.display(), %error, "failed to stat static file");
+            return empty_response(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+    };
 
     let modified = metadata.modified().ok();
     let modified_nanos = modified
@@ -203,19 +218,9 @@ async fn serve_static_file(
     let mut response = if head {
         empty_response(StatusCode::OK)
     } else {
-        let file = match tokio::fs::File::open(&canonical).await {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return empty_response(StatusCode::NOT_FOUND);
-            }
-            Err(error) => {
-                warn!(path = %canonical.display(), %error, "failed to open static file");
-                return empty_response(StatusCode::INTERNAL_SERVER_ERROR);
-            }
-        };
         Response::new(Body::from_stream(ReaderStream::new(file)))
     };
-    let content_type = mime_guess::from_path(&canonical)
+    let content_type = mime_guess::from_path(path)
         .first_or_octet_stream()
         .to_string();
     let headers = response.headers_mut();
@@ -235,6 +240,14 @@ async fn serve_static_file(
         headers.insert(header::LAST_MODIFIED, value);
     }
     response
+}
+
+fn opened_file_within_root(file: &tokio::fs::File, root: &Path) -> bool {
+    let fd = file.as_raw_fd();
+    match fs::read_link(format!("/proc/self/fd/{fd}")) {
+        Ok(path) => path.starts_with(root),
+        Err(_) => false,
+    }
 }
 
 fn not_modified_response(etag: &str, last_modified: Option<&str>) -> Response {

@@ -229,6 +229,12 @@ async fn read_admin_line(stream: &mut UnixStream, max: usize) -> io::Result<Opti
         }
         buffer.extend_from_slice(&chunk[..read]);
         if let Some(position) = buffer.iter().position(|byte| *byte == b'\n') {
+            if position > max {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "admin request is too large",
+                ));
+            }
             buffer.truncate(position);
             if buffer.last() == Some(&b'\r') {
                 buffer.pop();
@@ -447,5 +453,25 @@ mod tests {
         assert_eq!(value["ok"], false);
         assert_eq!(value["error"]["code"], "invalid_limit");
         assert!(value.get("data").is_none());
+    }
+
+    #[tokio::test]
+    async fn read_admin_line_enforces_limit_when_newline_is_read() {
+        use tokio::io::AsyncWriteExt;
+
+        let (mut client, mut server) = UnixStream::pair().expect("pair");
+        client.write_all(b"123456789\n").await.expect("write");
+        let error = read_admin_line(&mut server, 8)
+            .await
+            .expect_err("oversized line");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+
+        let (mut client, mut server) = UnixStream::pair().expect("pair");
+        client.write_all(b"12345678\n").await.expect("write");
+        let line = read_admin_line(&mut server, 8)
+            .await
+            .expect("read")
+            .expect("line");
+        assert_eq!(line, b"12345678");
     }
 }
