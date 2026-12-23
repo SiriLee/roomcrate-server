@@ -170,6 +170,8 @@ roomcrate admin --config <path> --json status
 
 `static_dir` 可选。配置后，服务按以下优先级处理请求：`/healthz` → `/api/*` → 静态文件 → SPA 回退。
 
+也可以不配置 `static_dir`，由前置反向代理托管前端，并仅将 `/api/*` 与 `/healthz` 转发到本服务；此时 SPA 回退、缓存与安全响应头由代理配置。
+
 - 非 API 的 GET / HEAD 命中文件直接返回；无扩展名且不存在的路径返回 `index.html`；带扩展名但不存在返回 404。
 - 不提供目录列表；阻止目录穿越和符号链接逃逸。
 - 静态文件使用 ETag / Last-Modified、`Cache-Control: no-cache`，更新无需重启。
@@ -196,9 +198,9 @@ roomcrate admin --config <path> --json status
 ## 安全边界
 
 > [!WARNING]
-> 当前只接受受控局域网 / WireGuard 内的明文 HTTP，不提供 HTTPS / TLS 终止，不用于传输敏感密钥。
+> 服务自身不终止 HTTPS：它适合在受控局域网 / WireGuard 内使用明文 HTTP，或部署在提供 HTTPS 与访问控制的反向代理之后。跨不可信网络部署时，入口层的 TLS 与准入控制应由反向代理 / VPN / SSO 等提供，不要直接在公网使用明文 HTTP。
 
-- 邀请码长度（6 位）和按 IP 限速已按局域网场景定案；如暴露到公网，必须重新评估邀请码长度与全局限速。
+- 邀请码长度（6 位）和按 IP 限速已按局域网场景定案；不可信网络部署应在入口层提供认证与限速，并配置 `trusted_proxies` 保留真实客户端 IP，不能只依赖邀请码作为公网防线。
 - 文件只有 JPEG / PNG / GIF / WebP 按嗅探类型内联；其他文件以附件 + `application/octet-stream` 下载，并带 `X-Content-Type-Options: nosniff`。
 - API 与文件响应 `Cache-Control: no-store`；所有响应带 `Referrer-Policy: no-referrer`。
 - 默认不信任 `X-Forwarded-For`；只有来自配置的 `trusted_proxies` CIDR 的连接才会被采信。
@@ -237,7 +239,7 @@ CI 与发布：
 
 ## 项目状态
 
-核心服务、测试和 CI 已实现；当前为 `0.1.1`。重启清空房间、无长期存储和无 HTTPS 是设计边界而非缺陷。
+核心服务、测试和 CI 已实现；当前为 `0.1.1`。重启清空房间、无长期存储以及服务自身不终止 HTTPS 是设计边界而非缺陷。
 
 ## 许可证
 

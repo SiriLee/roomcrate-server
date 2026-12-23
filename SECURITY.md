@@ -10,8 +10,8 @@
 
 ## 安全边界
 
-- 当前只接受受控局域网 / WireGuard 内的明文 HTTP，不提供 HTTPS / TLS 终止，不用于传输敏感密钥。生产或跨不可信网络部署必须由反向代理或外部入口提供 HTTPS。
-- 邀请码长度（6 位）和按 IP 限速已按局域网场景定案；如暴露到公网，必须重新评估邀请码长度与全局限速。
+- 服务自身不终止 HTTPS：可直接在受控局域网 / WireGuard 内使用明文 HTTP，也可部署在提供 HTTPS 与访问控制的反向代理之后。生产或跨不可信网络部署必须由反向代理或外部入口提供 HTTPS 与准入控制，不用于传输敏感密钥。
+- 邀请码长度（6 位）和按 IP 限速已按局域网场景定案；不可信网络部署应在入口层增加认证与限速，并配合 `trusted_proxies` 保留真实客户端 IP，不能只依赖邀请码作为公网防线。
 - 文件只有 JPEG / PNG / GIF / WebP 按嗅探类型内联；其他文件以附件 + `application/octet-stream` 下载，并带 `X-Content-Type-Options: nosniff`。
 - API 与文件响应 `Cache-Control: no-store`；所有响应带 `Referrer-Policy: no-referrer`。
 - 默认不信任 `X-Forwarded-For`；只有来自配置的 `trusted_proxies` CIDR 的连接才会被采信。
