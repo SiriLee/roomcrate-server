@@ -209,7 +209,7 @@
 {
   "error": {
     "code": "room_not_found",
-    "message": "房间不存在或已关闭"
+    "message": "Room not found or already closed"
   }
 }
 ```
