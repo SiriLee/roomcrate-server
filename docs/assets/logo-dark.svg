@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 32" width="120" height="128" role="img" aria-label="RoomCrate">
+  <title>RoomCrate</title>
+  <defs>
+    <mask id="cutout">
+      <rect width="30" height="32" fill="#fff"/>
+      <path d="m1 8 14 8 14-8M15 16v16M8 4l14 8v6" stroke="#000" stroke-width="2.2" fill="none" stroke-linejoin="round"/>
+    </mask>
+  </defs>
+  <path fill="#ffa475" mask="url(#cutout)" d="M15 0 29 8v16l-14 8-14-8V8Z"/>
+</svg>
